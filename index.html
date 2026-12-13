@@ -390,7 +390,8 @@ function renderSes(){
     if(id==='speak'){const r=s.rec||{};
       body=`<div class="en" style="font-size:24px">${r.html||esc(it.en)}</div>
       <button class="mic ${r.on?'on':''}" data-a="mic">${r.on?'■':'🎙'}</button>
-      <div class="hint">${r.on?'錄音中… 再按一次停止':r.url?'':'先聽一次，再按麥克風錄下你的聲音'}</div>
+      <div class="hint">${r.on?'錄音中… 再按一次停止（最長 30 秒）':r.url?'':r.noAudio?'沒有錄到聲音，請再試一次':'先聽一次，再按麥克風錄下你的聲音'}</div>
+      ${r.srMsg&&!r.on?`<div class="sub">${esc(r.srMsg)}</div>`:''}
       ${r.url?`<div class="row wrap" style="justify-content:center"><button data-a="playMine">▶ 我的錄音</button><button data-a="replay">▶ 原音</button></div>`:''}
       ${r.heard!=null?`<div class="sub">辨識結果：${esc(r.heard)||'（沒聽清楚）'}${r.score!=null?` · 命中 ${r.score}%`:''}</div>`:''}`;}
     if(id==='strip')body=rv?`<div class="en">${esc(it.en)}</div>`:`<div class="en" style="letter-spacing:.04em">${esc(it.en.replace(/[A-Za-z][A-Za-z']*/g,w=>w[0]+'_'.repeat(Math.min(w.length-1,6))))}</div><button class="reveal" data-a="reveal">背出整句後，點這裡核對</button>`;
@@ -456,21 +457,38 @@ function compare(target,heard){
   while(i<m&&j<k){if(a[i]===h[j]){hit.add(idx[i]);i++;j++}else if(dp[i+1][j]>=dp[i][j+1])i++;else j++}
   return{html:toks.map((w,x)=>`<span class="${!t[x]?'':hit.has(x)?'w-ok':'w-miss'}">${esc(w)}</span>`).join(' '),score:m?Math.round(hit.size/m*100):0};
 }
+let recBusy=false,recTimer=null;
 async function startRec(){
-  stopAudio();const s=ses;
-  try{stream=await navigator.mediaDevices.getUserMedia({audio:true})}catch(e){toast('無法使用麥克風：請允許麥克風權限（需用 https 或 localhost 開啟）');return}
-  const chunks=[];mr=new MediaRecorder(stream);mr.ondataavailable=e=>chunks.push(e.data);
-  s.rec={on:true,heard:null};const rec=s.rec,target=s.items[s.si].en;
-  mr.onstop=()=>{stream.getTracks().forEach(t=>t.stop());if(rec.url)URL.revokeObjectURL(rec.url);rec.url=URL.createObjectURL(new Blob(chunks,{type:mr.mimeType}));rec.on=false;if(ses&&ses.rec===rec)render()};
+  if(recBusy)return;stopAudio();const s=ses;
+  if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder)return toast('這個瀏覽器不支援錄音，請改用最新版 Safari 或 Chrome');
+  recBusy=true;let st;
+  try{st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})}
+  catch(e){recBusy=false;return toast(e&&e.name==='NotAllowedError'?'麥克風權限被拒絕：請到瀏覽器或手機設定允許麥克風':'無法使用麥克風：'+(e&&e.name||'未知錯誤'))}
+  recBusy=false;
+  if(ses!==s||s.phase!=='drill'){st.getTracks().forEach(t=>t.stop());return} // 等待權限時已離開這一步
+  stream=st;
+  if(s.rec&&s.rec.url)URL.revokeObjectURL(s.rec.url);
+  const chunks=[];try{mr=new MediaRecorder(stream)}catch(e){stream.getTracks().forEach(t=>t.stop());return toast('無法開始錄音：'+e.name)}
+  mr.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data)};
+  s.rec={on:true,heard:null};const rec=s.rec,target=s.items[s.si].en,myMr=mr;
+  mr.onstop=()=>{st.getTracks().forEach(t=>t.stop());clearTimeout(recTimer);
+    if(chunks.length)rec.url=URL.createObjectURL(new Blob(chunks,{type:myMr.mimeType||chunks[0].type}));else rec.noAudio=true;
+    rec.on=false;if(ses&&ses.rec===rec)render()};
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-  if(SR){try{recog=new SR();recog.lang='en-US';recog.continuous=true;recog.interimResults=false;let txt='';
-    recog.onresult=e=>{for(let i=e.resultIndex;i<e.results.length;i++)txt+=' '+e.results[i][0].transcript};
-    recog.onend=()=>{rec.heard=txt.trim();if(rec.heard)Object.assign(rec,compare(target,rec.heard));if(ses&&ses.rec===rec)render()};
-    recog.onerror=()=>{};recog.start()}catch(e){recog=null}}
-  mr.start();render();
+  if(!SR)rec.srMsg='這個瀏覽器不支援語音辨識，只能錄音回放、自己比對';
+  else{let txt='';
+    const go=()=>{try{recog=new SR();recog.lang='en-US';recog.continuous=true;recog.interimResults=false;
+      recog.onresult=e=>{for(let i=e.resultIndex;i<e.results.length;i++)if(e.results[i].isFinal)txt+=' '+e.results[i][0].transcript};
+      recog.onerror=e=>{if(e.error==='not-allowed'||e.error==='service-not-allowed')rec.srMsg='語音辨識未被允許，只能錄音回放';else if(e.error==='network')rec.srMsg='語音辨識需要網路連線';};
+      recog.onend=()=>{if(rec.on&&!rec.srMsg&&recog){go();return} // 中途停下（例如安靜太久）就重新開始聽
+        rec.heard=txt.trim();if(rec.heard)Object.assign(rec,compare(target,rec.heard));if(ses&&ses.rec===rec)render()};
+      recog.start()}catch(e){recog=null;rec.srMsg='語音辨識無法啟動，只能錄音回放'}};
+    go()}
+  mr.start(250);recTimer=setTimeout(()=>{if(ses&&ses.rec===rec&&rec.on)stopRec()},30000);render();
 }
 function stopRec(silent){
-  try{if(recog)recog.stop()}catch(e){}recog=null;
+  clearTimeout(recTimer);if(ses&&ses.rec)ses.rec.on=false;
+  const r=recog;recog=null;try{if(r)r.stop()}catch(e){}
   if(mr&&mr.state!=='inactive'){if(silent)mr.onstop=()=>stream&&stream.getTracks().forEach(t=>t.stop());mr.stop()}
   mr=null;
 }

@@ -2,6 +2,8 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://api.anthropic.com https://api.openai.com; img-src 'self' data:; media-src 'self' blob:; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -117,6 +119,28 @@ const DEMO=[
 const uid=()=>Math.random().toString(36).slice(2,10);
 const mkCourse=(title,pairs,folder='我的課程',desc='')=>({id:uid(),title,folder,desc,sentences:pairs.map(([en,zh])=>({id:uid(),en,zh:zh||''}))});
 let S=load();
+// 匯入備份時逐欄驗證：只收下預期的型別與值，避免檔案夾帶可執行的內容
+function cleanBackup(d,cur){
+  const str=(v,n=2000)=>typeof v==='string'?v.slice(0,n):'';
+  const okId=v=>typeof v==='string'&&/^[a-z0-9]{1,16}$/.test(v);
+  const okDay=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v);
+  const num=(v,lo,hi,def)=>Number.isFinite(+v)&&+v>=lo&&+v<=hi?+v:def;
+  const ids=new Set(),courses=[];
+  for(const c of d.courses){if(!c||!Array.isArray(c.sentences))continue;
+    const sen=c.sentences.filter(x=>x&&typeof x.en==='string').map(x=>{const id=okId(x.id)&&!ids.has(x.id)?x.id:uid();ids.add(id);
+      const o={id,en:str(x.en),zh:str(x.zh)};if(typeof x.explain==='string')o.explain=str(x.explain,8000);return o});
+    courses.push({id:okId(c.id)?c.id:uid(),title:str(c.title,200)||'未命名課程',folder:str(c.folder,100)||'我的課程',desc:str(c.desc,500),sentences:sen})}
+  if(!courses.length)throw 0;
+  const cards={};for(const[k,c]of Object.entries(d.cards||{}))if(ids.has(k)&&c&&okDay(c.due))
+    cards[k]={ef:num(c.ef,1.3,5,2.5),iv:num(c.iv,0,36500,1),reps:num(c.reps,0,1e4,0),due:c.due,last:okDay(c.last)?c.last:c.due};
+  const log={};for(const[k,v]of Object.entries(d.log||{}))if(okDay(k)&&v)log[k]={n:num(v.n,0,1e5,0),sec:num(v.sec,0,1e7,0)};
+  const stepIds=STEPS.map(x=>x.id),cs=Array.isArray(d.customSteps)?[...new Set(d.customSteps.filter(x=>stepIds.includes(x)))]:cur.customSteps;
+  return{...cur,courses,cards,log,cur:courses.some(c=>c.id===d.cur)?d.cur:courses[0].id,
+    goal:num(d.goal,1,50,cur.goal)|0,preset:d.preset in PRESETS?d.preset:cur.preset,customSteps:cs,
+    rate:[0.5,0.75,1].includes(d.rate)?d.rate:cur.rate,tts:['browser','openai'].includes(d.tts)?d.tts:cur.tts,
+    voice:str(d.voice,300),oaVoice:/^[a-z]{2,10}$/.test(d.oaVoice)?d.oaVoice:cur.oaVoice,
+    model:['claude-opus-5-5','claude-sonnet-5-5','claude-haiku-5-5'].includes(d.model)?d.model:cur.model,keys:cur.keys};
+}
 function load(){
   let s=null;try{s=JSON.parse(localStorage.getItem(KEY))}catch(e){}
   if(!s){const d=mkCourse('日常英文 10 句',DEMO,'範例課程','最常用的生活短句，先拿來試試流程');s={courses:[d],cur:d.id}}
@@ -251,7 +275,7 @@ function vTrain(){
   return`<h1>句句練</h1><div class="sub">一句一句，從聽懂練到說得出口</div>
   <div class="card"><div class="sub">正在學習</div><h3 style="font-size:19px;margin-top:2px">${esc(c.title)}</h3>
     <div class="sub">${esc(c.desc||c.folder)} · 共 ${c.sentences.length} 句，還有 ${fresh} 句沒練過</div>
-    <div style="margin-top:10px"><select data-c="cur">${S.courses.map(x=>`<option value="${x.id}" ${x.id===c.id?'selected':''}>${esc(x.folder)} / ${esc(x.title)}</option>`).join('')}</select></div></div>
+    <div style="margin-top:10px"><select data-c="cur">${S.courses.map(x=>`<option value="${esc(x.id)}" ${x.id===c.id?'selected':''}>${esc(x.folder)} / ${esc(x.title)}</option>`).join('')}</select></div></div>
   <div class="card center"><div class="sub">這次要練幾句</div>
     <div class="row" style="justify-content:center;margin:12px 0 16px"><button class="round" data-a="goal" data-d="-1">−</button><div class="goal">${S.goal}</div><button class="round" data-a="goal" data-d="1">＋</button></div>
     <button class="pri big" data-a="start" data-m="new">開始訓練</button>
@@ -279,7 +303,7 @@ function vLibrary(){
   <button class="pri big" style="margin-top:12px" data-a="importOpen">＋ 匯入新課程</button>
   <div class="row wrap" style="margin:14px 0 4px">${folders.map(f=>`<button class="chip ${libFolder===f?'on':''}" data-a="folder" data-v="${esc(f)}">${esc(f)}</button>`).join('')}</div>
   ${list.map(c=>`<div class="card"><div class="row"><div class="grow"><h3>${esc(c.title)}</h3><div class="sub">${esc(c.folder)} · ${c.sentences.length} 句 · 已練 ${c.sentences.filter(s=>S.cards[s.id]).length} 句${c.sentences.some(s=>!s.zh)?' · 有句子缺中文':''}</div></div>${c.id===S.cur?'<span class="chip on">學習中</span>':''}</div>
-    <div class="row wrap" style="margin-top:10px"><button class="sm" data-a="setCur" data-id="${c.id}">設為學習中</button><button class="sm" data-a="courseOpen" data-id="${c.id}">檢視 / 編輯</button><button class="sm danger" data-a="courseDel" data-id="${c.id}">刪除</button></div></div>`).join('')||'<div class="card center sub">這個資料夾還沒有課程</div>'}`;
+    <div class="row wrap" style="margin-top:10px"><button class="sm" data-a="setCur" data-id="${esc(c.id)}">設為學習中</button><button class="sm" data-a="courseOpen" data-id="${esc(c.id)}">檢視 / 編輯</button><button class="sm danger" data-a="courseDel" data-id="${esc(c.id)}">刪除</button></div></div>`).join('')||'<div class="card center sub">這個資料夾還沒有課程</div>'}`;
 }
 function vSettings(){
   const vs=('speechSynthesis'in window?speechSynthesis.getVoices():[]).filter(v=>v.lang.startsWith('en'));
@@ -315,10 +339,10 @@ function importModal(){
 function courseModal(id){
   const c=S.courses.find(x=>x.id===id);if(!c)return;
   modal(`<div class="row"><h3 class="grow" style="font-size:18px">${esc(c.title)}</h3><button class="sm" data-a="closeModal">✕</button></div>
-  <label>課程名稱</label><input data-c="cTitle" data-id="${c.id}" value="${esc(c.title)}">
-  <label>資料夾</label><input data-c="cFolder" data-id="${c.id}" value="${esc(c.folder)}">
-  <div class="row" style="margin:12px 0"><span class="grow sub">${c.sentences.length} 句，修改後自動儲存</span>${c.sentences.some(s=>!s.zh)?`<button class="sm" data-a="fillZh" data-id="${c.id}">AI 補上缺少的中文</button>`:''}</div>
-  ${c.sentences.map((s,i)=>`<div class="senrow"><div class="row"><span class="sub">${i+1}</span><input data-c="sen" data-id="${c.id}" data-i="${i}" data-f="en" value="${esc(s.en)}"><button class="sm danger" data-a="senDel" data-id="${c.id}" data-i="${i}">✕</button></div><input data-c="sen" data-id="${c.id}" data-i="${i}" data-f="zh" value="${esc(s.zh)}" placeholder="中文翻譯"></div>`).join('')}`);
+  <label>課程名稱</label><input data-c="cTitle" data-id="${esc(c.id)}" value="${esc(c.title)}">
+  <label>資料夾</label><input data-c="cFolder" data-id="${esc(c.id)}" value="${esc(c.folder)}">
+  <div class="row" style="margin:12px 0"><span class="grow sub">${c.sentences.length} 句，修改後自動儲存</span>${c.sentences.some(s=>!s.zh)?`<button class="sm" data-a="fillZh" data-id="${esc(c.id)}">AI 補上缺少的中文</button>`:''}</div>
+  ${c.sentences.map((s,i)=>`<div class="senrow"><div class="row"><span class="sub">${i+1}</span><input data-c="sen" data-id="${esc(c.id)}" data-i="${i}" data-f="en" value="${esc(s.en)}"><button class="sm danger" data-a="senDel" data-id="${esc(c.id)}" data-i="${i}">✕</button></div><input data-c="sen" data-id="${esc(c.id)}" data-i="${i}" data-f="zh" value="${esc(s.zh)}" placeholder="中文翻譯"></div>`).join('')}`);
 }
 
 /* ===================== 訓練流程 ===================== */
@@ -515,7 +539,7 @@ const C={
   sen:e=>{const s=S.courses.find(x=>x.id===e.dataset.id).sentences[+e.dataset.i];s[e.dataset.f]=e.value.trim();if(e.dataset.f==='en')delete s.explain},
   imFile:async e=>{const f=e.files[0];if(!f)return;$('imText').value=await f.text();if(!$('imTitle').value)$('imTitle').value=f.name.replace(/\.[^.]+$/,'')},
   restore:async e=>{const f=e.files[0];if(!f)return;try{const d=JSON.parse(await f.text());if(!Array.isArray(d.courses))throw 0;
-    if(!confirm('匯入備份會取代目前這個瀏覽器裡的所有課程與進度，確定嗎？'))return;d.keys=S.keys;S=Object.assign(S,d);save();render();toast('已還原備份')}catch(err){toast('這不是有效的備份檔')}},
+    if(!confirm('匯入備份會取代目前這個瀏覽器裡的所有課程與進度，確定嗎？'))return;S=cleanBackup(d,S);save();render();toast('已還原備份')}catch(err){toast('這不是有效的備份檔')}},
 };
 document.addEventListener('change',ev=>{const e=ev.target;if(e.dataset&&C[e.dataset.c]){C[e.dataset.c](e);save()}});
 document.addEventListener('keydown',ev=>{
